@@ -3,8 +3,9 @@
 import asyncio
 import logging
 from openai import AsyncOpenAI
+from config import is_deepseek_chat_model
 from core.languages import DEFAULT_SOURCE_LANGUAGE, is_chinese, language_name, language_tag
-from core.responses import chat_content, parse_entities
+from core.responses import chat_content, parse_entities, response_usage
 from core.retry import retry_async
 
 logger = logging.getLogger("pipeline")
@@ -36,10 +37,18 @@ async def ner_flash_batch(batch_c, api_key, base_url, model, source_language=DEF
             return {"persons": [], "places": []}
         async with semaphore:
             async def request():
-                response = await client.chat.completions.create(
-                    model=model, temperature=0, max_tokens=2048,
-                    messages=[{"role": "system", "content": ner_system_prompt(source_language)},
-                              {"role": "user", "content": text}],
+                request_params = {
+                    "model": model, "temperature": 0, "max_tokens": 2048,
+                    "messages": [{"role": "system", "content": ner_system_prompt(source_language)},
+                                 {"role": "user", "content": text}],
+                }
+                if is_deepseek_chat_model(model):
+                    request_params["extra_body"] = {"thinking": {"type": "disabled"}}
+                response = await client.chat.completions.create(**request_params)
+                usage = response_usage(response)
+                logger.info(
+                    "[ner c%s] total_tokens=%s prompt_tokens=%s completion_tokens=%s",
+                    index, usage["total_tokens"], usage["prompt_tokens"], usage["completion_tokens"],
                 )
                 return parse_entities(chat_content(response))
             try:

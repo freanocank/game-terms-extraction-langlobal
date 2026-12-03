@@ -13,6 +13,9 @@ from dataclasses import dataclass, field, replace
 from typing import List, Callable
 import logging
 
+from config import is_deepseek_chat_model
+from core.service_errors import SERVICE_LABELS, format_service_error
+
 from config_template import (
     DEFAULT_API_BASE,
     DEFAULT_CONCURRENT,
@@ -67,14 +70,6 @@ class ServiceSettings:
     api_key: str = field(default="", repr=False)
     api_base: str = ""
     model: str = ""
-
-
-SERVICE_LABELS = {
-    "main": "主生成服务",
-    "ner": "人名/地名预识别（NER）服务",
-    "embedding": "术语相似度匹配（Embedding）服务",
-    "detect": "表头识别服务",
-}
 
 
 PERSISTED_CONFIG_FIELDS = (
@@ -231,6 +226,7 @@ def resolve_service_settings(cfg: RunConfig, service: str) -> ServiceSettings:
 # ═══════════════════════════════════════════════════════════
 
 PRESET_MODELS = [
+    DEFAULT_MODEL,
     "gemini-3.1-pro-preview",
     "gemini-3.1-flash-lite",
     "claude-opus-4-7",
@@ -553,10 +549,13 @@ def test_api_connection(cfg: RunConfig, service: str = "main") -> tuple:
                     "ner": '分析无命名实体文本，严格返回 JSON：{"persons": [], "places": []}',
                     "detect": '列为 [0] ID, [1] 中文, [2] EN。严格返回 JSON：{"text_col": 1, "key_col": 0, "en_col": 2}',
                 }
-                response = client.chat.completions.create(
+                params = dict(
                     model=settings.model, messages=[{"role": "user", "content": samples[service]}],
                     temperature=0, max_tokens=256,
                 )
+                if is_deepseek_chat_model(settings.model):
+                    params["extra_body"] = {"thinking": {"type": "disabled"}}
+                response = client.chat.completions.create(**params)
                 content = chat_content(response)
                 if service == "main":
                     validate_terms(json_object(content))
@@ -568,13 +567,10 @@ def test_api_connection(cfg: RunConfig, service: str = "main") -> tuple:
             client.close()
         return True, f"{label}连接成功（{settings.model}）"
     except Exception as e:
-        message = str(e)
-        for secret in (
-            cfg.api_key, cfg.ner_api_key, cfg.embedding_api_key, cfg.detect_api_key,
-        ):
-            if secret:
-                message = message.replace(secret, "***")
-        return False, f"{label}连接失败：{message}"
+        return False, format_service_error(
+            service, settings.api_base, settings.model, e,
+            secrets=(cfg.api_key, cfg.ner_api_key, cfg.embedding_api_key, cfg.detect_api_key),
+        )
 
 
 # ═══════════════════════════════════════════════════════════

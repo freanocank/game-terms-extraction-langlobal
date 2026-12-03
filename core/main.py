@@ -81,12 +81,12 @@ from core.source_records import (
     batch_match_context as _batch_match_context,
     resolved_columns as _resolved_columns,
     prepare_source_records, prepare_source_texts, unique_records,
-    records_from_texts, chunk_records, bind_context,
+    records_from_texts, chunk_records, bind_context, structured_name_candidates,
 )
 from core.voting import (
     collect_llm_votes as _collect_llm_votes,
     count_llm_votes as _count_llm_votes,
-    ensure_complete, consolidate_terms,
+    ensure_complete, consolidate_terms, normalize_response_terms,
 )
 from core.ner import ner_scan as _ner_scan, ner_system_prompt as _ner_system_prompt
 from core.responses import PipelineIncompleteError, ResponseValidationError
@@ -269,6 +269,13 @@ def _run_batch_votes(extractor, batch_c, system, batch_p, model, max_tokens, con
     return extractor.run_sync(_gather())
 
 
+def _model_chunk_text(record_chunk):
+    """Render a chunk with a temporary block-local index for the model."""
+    return "\n\n".join(
+        f"[source_index={index}] {record.text}" for index, record in enumerate(record_chunk)
+    )
+
+
 
 
 def _rule_extract(batch_c, profile, source_language: str = DEFAULT_SOURCE_LANGUAGE):
@@ -331,6 +338,25 @@ def _filter_derived_terms(terms: List[dict], address_suffixes: list, glossary_ke
     return result
 
 
+def finalize_extraction(results, records, profile, glossary_keys, source_language, votes):
+    terms = consolidate_terms(results)
+    if is_chinese(source_language):
+        terms = _filter_derived_terms(terms, profile.get("address_suffixes", []), glossary_keys)
+    filterable = set(profile.get("filterable_categories", []))
+    if filterable:
+        before = len(terms)
+        terms = [t for t in terms if t.get("category") not in filterable or _in_glossary(t["term"], glossary_keys)]
+        if before != len(terms):
+            logger.info("category filter removed %s terms (%s → %s)", before - len(terms), before, len(terms))
+    names = structured_name_candidates(records, profile, terms, votes)
+    if names:
+        bind_context(names, records)
+        added = consolidate_terms(names)
+        logger.info("Recovered %s candidates with name fields and model votes", len(added))
+        terms.extend(added)
+    return terms
+
+
 def extract_terms(texts: List[str], profile: dict, api_key: str, base_url: str, model: str,
                   target_chars: int = 1200,
                   output_dir: str = "", raw_dir: str = "", checkpoint_dir: str = "",
@@ -345,9 +371,10 @@ def extract_terms(texts: List[str], profile: dict, api_key: str, base_url: str, 
     records = source_records if source_records is not None else records_from_texts(texts, text_keys, source_language, target_language)
     record_chunks = chunk_records(records, target_chars)
     chunks = ["\n\n".join(f"[{r.row_id}] {r.text}" for r in chunk) for chunk in record_chunks]
+    model_chunks = [_model_chunk_text(chunk) for chunk in record_chunks]
     system = build_system_prompt(profile, source_language=source_language)
     identity = fingerprint({
-        "version": 2, "chunks": chunks, "keys": [(r.row_id, r.key) for r in records],
+        "version": 3, "chunks": chunks, "model_chunks": model_chunks, "keys": [(r.row_id, r.key) for r in records],
         "profile": profile, "system": system, "language_pair": [source_language, target_language],
         "bilingual": opts.bilingual, "glossary": sorted(glossary_keys or []),
         "base_url": base_url.rstrip("/"), "model": model, "max_tokens": max_tokens,
@@ -379,13 +406,16 @@ def extract_terms(texts: List[str], profile: dict, api_key: str, base_url: str, 
                     chunk_index = int(source_file.removeprefix("c"))
                     write_json(Path(raw_dir) / "extraction" / f"b{chunk_index}_v{vote_id}_r0.json", response)
 
-    extractor = LLMExtractor(api_key=api_key, base_url=base_url, base_dir=output_dir or "output", cache_dir=checkpoint_dir)
+    extractor = LLMExtractor(
+        api_key=api_key, base_url=base_url, base_dir=output_dir or "output",
+        cache_dir=checkpoint_dir, validation_retries=3,
+    )
     t0 = time.time()
     try:
         save_state(start_idx)
         if raw_dir:
             write_json(Path(raw_dir) / "extraction" / "manifest.json", {
-                "version": 2, "chunks": chunks, "profile": profile,
+                "version": 3, "chunks": chunks, "model_chunks": model_chunks, "profile": profile,
                 "source_language": source_language, "target_language": target_language,
                 "bilingual": opts.bilingual,
                 "keys": [[r.row_id, r.key] for r in records],
@@ -397,14 +427,17 @@ def extract_terms(texts: List[str], profile: dict, api_key: str, base_url: str, 
                 save_state(i, "interrupted")
                 raise PipelineInterruptedError("Extraction interrupted; checkpoint preserved")
             end = min(i + concurrent, len(chunks))
-            batch_c = chunks[i:end]
+            batch_c = model_chunks[i:end]
             if progress_callback:
                 progress_callback("extracting", i, len(chunks), f"NER 预扫描 chunk {i + 1}-{end}…")
             ner_persons, ner_places = _ner_scan(
                 batch_c, opts.ner_api_key or api_key, opts.ner_base_url or base_url, opts.ner_model or model,
                 source_language=source_language, concurrent=concurrent,
             )
-            all_persons = sorted(set(ner_persons + _rule_extract(batch_c, profile, source_language)))
+            # Keep prompt hints from the contextual NER model only. The surname
+            # tokenizer has no sentence-level evidence and routinely emits
+            # ordinary words or item names as "persons".
+            all_persons = sorted(set(ner_persons))
             batch_p = [build_user_prompt(
                 profile, chunk, include_context=False, bilingual=opts.bilingual,
                 jieba_hints=_glossary_hints(chunk, glossary_keys, source_language),
@@ -419,8 +452,20 @@ def extract_terms(texts: List[str], profile: dict, api_key: str, base_url: str, 
             )
             save_raw_responses(raw_votes, files)
             try:
+                for vote_id, responses in enumerate(raw_votes):
+                    for response in responses:
+                        if response.get("error"):
+                            continue
+                        normalize_response_terms(
+                            response,
+                            record_chunks[int(response["source_file"][1:])]
+                            if response.get("source_file") else record_chunks[i],
+                            repair_rows=True, drop_unmatched=True,
+                        )
                 ensure_complete(raw_votes, len(batch_c))
-                batch_votes = _collect_llm_votes(raw_votes, dict(zip(files, record_chunks[i:end])))
+                batch_votes = _collect_llm_votes(
+                    raw_votes, dict(zip(files, record_chunks[i:end])),
+                )
             except (PipelineIncompleteError, ResponseValidationError) as exc:
                 save_state(i, "incomplete", [str(exc)])
                 if isinstance(exc, PipelineIncompleteError):
@@ -443,10 +488,7 @@ def extract_terms(texts: List[str], profile: dict, api_key: str, base_url: str, 
     finally:
         extractor.close()
 
-    terms = consolidate_terms(results)
-    if is_chinese(source_language):
-        terms = _filter_derived_terms(terms, profile.get("address_suffixes", []), glossary_keys)
-    return terms
+    return finalize_extraction(results, records, profile, glossary_keys, source_language, votes)
 
 
 
@@ -510,7 +552,16 @@ def match_and_translate(extracted: List[dict], glossary: dict, profile: dict,
 
     logger.info("Computing top-1 reference via embedding...")
     query_terms = [t["term"] for t in need_translate]
-    refs = embed_store.search(query_terms) if embed_store else []
+    try:
+        refs = embed_store.search(query_terms) if embed_store else []
+    except Exception as exc:
+        # Similarity references improve translation but are optional. A provider
+        # outage must not discard an otherwise complete extraction run.
+        logger.warning(
+            "Embedding reference lookup unavailable; continuing without references (%s: %s)",
+            type(exc).__name__, str(exc)[:200],
+        )
+        refs = []
 
     for i, t in enumerate(need_translate):
         cn_ref, sim = refs[i] if i < len(refs) else ("", 0.0)
@@ -667,13 +718,6 @@ def run_pipeline(source_path: str, glossary_path: str, profile_name: str = DEFAU
         progress_callback("extracting", 0, 1, "即将开始提取…")
     logger.info("Extracting terms...")
     extracted = extract_terms(texts, profile, api_key, base_url, model, output_dir=output_dir, raw_dir=raw_dir, checkpoint_dir=checkpoint_dir, glossary_keys=glossary_keys, opts=opts, progress_callback=progress_callback, text_keys=text_keys, source_records=records)
-
-    filterable = set(profile.get("filterable_categories", []))
-    if filterable:
-        before = len(extracted)
-        extracted = [t for t in extracted if t.get("category") not in filterable or _in_glossary(t["term"], glossary_keys)]
-        if before != len(extracted):
-            logger.info(f"category filter removed {before - len(extracted)} terms ({before} → {len(extracted)})")
 
     if opts.flag_unsourced:
         # source-not-found may be a real term (matching artifact) OR a hallucination — flag, never drop

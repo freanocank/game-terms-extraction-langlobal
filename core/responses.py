@@ -51,9 +51,14 @@ def validate_terms(parsed: dict) -> dict:
         term = item.get("term") or item.get("source_term") or item.get("zh_term")
         if not isinstance(term, str) or not term.strip():
             raise ResponseValidationError("terms 条目缺少非空源术语")
-        for key in ("category", "target_term", "eng_term", "row_id"):
+        for key in ("category", "target_term", "eng_term", "row_id", "source_quote"):
             if key in item and not isinstance(item[key], str):
                 raise ResponseValidationError(f"terms.{key} 必须为文本")
+        if "source_index" in item and (
+            isinstance(item["source_index"], bool)
+            or not isinstance(item["source_index"], (int, str))
+        ):
+            raise ResponseValidationError("terms.source_index 必须为整数或整数文本")
     return parsed
 
 

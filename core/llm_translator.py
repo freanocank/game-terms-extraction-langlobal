@@ -4,7 +4,7 @@ import logging
 from typing import Dict, Optional
 
 from openai import AsyncOpenAI
-from config import TRANSLATOR_CONFIG, get_token_param_name
+from config import TRANSLATOR_CONFIG, get_token_param_name, is_deepseek_chat_model
 from config_template import DEFAULT_API_BASE, DEFAULT_MODEL
 from core.responses import chat_content, parse_translations, response_usage
 from core.retry import retry_async
@@ -38,14 +38,22 @@ class TermTranslator:
             async def one(index, system, user):
                 async with semaphore:
                     async def request():
-                        return await client.chat.completions.create(
-                            model=self.model, temperature=TRANSLATOR_CONFIG["temperature"],
+                        params = {
+                            "model": self.model, "temperature": TRANSLATOR_CONFIG["temperature"],
                             **{get_token_param_name(self.model): TRANSLATOR_CONFIG["max_tokens"]},
-                            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-                        )
+                            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                        }
+                        if is_deepseek_chat_model(self.model):
+                            params["extra_body"] = {"thinking": {"type": "disabled"}}
+                        return await client.chat.completions.create(**params)
                     response = await retry_async(request, max_attempts=3, initial_delay=2, tag=f"translate b{index}")
                     parsed = self._parse(chat_content(response))
-                    self.logger.info("[translate b%s] %s tokens, %s valid translations", index, response_usage(response)["total_tokens"], len(parsed))
+                    usage = response_usage(response)
+                    self.logger.info(
+                        "[translate b%s] total_tokens=%s prompt_tokens=%s completion_tokens=%s valid=%s",
+                        index, usage["total_tokens"], usage["prompt_tokens"],
+                        usage["completion_tokens"], len(parsed),
+                    )
                     return parsed
 
             try:

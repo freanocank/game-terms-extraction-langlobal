@@ -43,6 +43,16 @@ filterable_categories:
   - "通用物品"
   - "通用NPC"
 
+# 用已核对的 Key 格式补提全名，避免把误标为技能名的描述句纳入候选。
+structured_names:
+  categories_by_key:
+    'Table,FItem_\d+_ItemName': '道具物品'
+    'Table,FNpc_\d+_Name': '角色名'
+    'Table,FArtifactFeature_\d+_Name': '技能'
+  exclude:
+    - '(?:头|身|腿|腕)\s*\d+'
+    - '(?:测试|占位|待定|未命名)(?:[ _-]?\d+)?'
+
 # 边界硬规则（据官方术语表 + 世界观文档归纳）
 extraction_notes:
   - "上古神祇/神兽/魔族专名一律提取，且沿用术语表既定英译，勿自创：伏羲Fu Xi、女娲Nuwa、阎罗Yama、烛龙Aurogon、朱雀the Vermillion Bird、蚩尤Chi You、盘古Pangu"

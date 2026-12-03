@@ -28,3 +28,7 @@ TRANSLATOR_CONFIG = {
 
 def get_token_param_name(model: str) -> str:
     return "max_tokens"
+
+
+def is_deepseek_chat_model(model: str) -> bool:
+    return model == "deepseek-flash" or str(model).startswith("deepseek-v4-")

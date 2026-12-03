@@ -58,12 +58,11 @@ class IntegrationTests(unittest.TestCase):
 
     def run_fixture(self, failed_first=False):
         calls, clients = [], []
-        failed = False
+        blocked = failed_first
         async def request(**kwargs):
-            nonlocal failed
+            nonlocal blocked
             calls.append(kwargs)
-            if failed_first and kwargs["temperature"] == 0.3 and not failed:
-                failed = True
+            if blocked and kwargs["temperature"] == 0.3:
                 return reply("<html>upstream unavailable</html>")
             return reply('{"terms": [{"term": "制作", "row_id": "row-3", "target_term": "Craft", "category": "UI系统"}]}')
         def factory(**kwargs):
@@ -80,13 +79,14 @@ class IntegrationTests(unittest.TestCase):
                 with self.assertRaises(PipelineIncompleteError):
                     run()
                 self.assertEqual(checkpoint_load(str(self.root / "checkpoint"))["chunk_idx"], 0)
-                self.assertEqual(len(calls), 3)
+                self.assertEqual(len(calls), 6)
+                blocked = False
             result = run()
         return result, calls, clients
 
     def test_resume_only_requests_failed_vote(self):
         result, calls, clients = self.run_fixture(failed_first=True)
-        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(calls), 7)
         self.assertEqual(result[0]["translation"], "Craft")
         self.assertEqual(result[0]["source_key"], "exact")
         self.assertEqual(result[0]["source_occurrences"][0]["file"], "original.xlsx")
@@ -113,6 +113,48 @@ class IntegrationTests(unittest.TestCase):
             replayed = replay_extraction(self.root / "output/raw_data/extraction", self.source, self.glossary, "unused", self.opts)
         self.assertEqual([(t["term"], t["translation"], t["source_key"]) for t in replayed],
                          [(t["term"], t["translation"], t["source_key"]) for t in result])
+
+    def test_gujian_name_fields_recover_same_row_full_name_votes_without_extra_requests(self):
+        pd.DataFrame({
+            "ID": ["Table,FNpc_1_Name", "Table,FItem_2_ItemName", "Table,FArtifactFeature_3_Name",
+                   "Table,FArtifactFeature_3_Desc", "Table,FItem_4_ItemName", "Table,FItem_5_ItemName",
+                   "Table,FItem_6_ItemName"],
+            "ZH": ["苍  砚", "听潮针", "流灯诀", "催动流灯诀。", "腕36", "道具{0}号", "机关式:旋刃"],
+            "EN": ["Cang Yan", "Tide Needle", "Flowing Light", "Invoke Flowing Light.", "Wrist 36", "Item {0}", "Mechanism Art: Spinblade"],
+            "文本分类": ["角色名", "道具名", "技能描述", "技能名", "道具名", "道具名", "道具名"],
+        }).to_excel(self.source, sheet_name="Translation", index=False)
+        split_name = [("row-8", "机关式"), ("row-8", "旋刃")]
+        responses = {
+            0: [("row-3", "听潮针"), ("row-5", "流灯诀"), ("row-6", "腕36"), ("row-7", "道具号"), *split_name],
+            0.3: [("row-2", "苍砚"), ("row-8", "机关式:旋刃")],
+            0.7: [("row-3", "听潮针"), *split_name],
+        }
+
+        def response(**kwargs):
+            terms = [{"row_id": row, "term": term} for row, term in responses[kwargs["temperature"]]]
+            return reply(json.dumps({"terms": terms}, ensure_ascii=False))
+
+        request = AsyncMock(side_effect=response)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=request)), close=AsyncMock())
+        output = self.root / "key_recovery"
+        with patch.object(main, "_ner_scan", return_value=([], [])), patch("core.llm_extractor.AsyncOpenAI", return_value=client):
+            result = main.run_pipeline(str(self.source), str(self.glossary), "gujian", api_key="test-key",
+                                       base_url="https://example.invalid/v1", model="deepseek-flash", opts=self.opts,
+                                       output_dir=str(output), raw_dir=str(output / "raw_data"))
+
+        self.assertEqual(request.await_count, 3)
+        for call in request.await_args_list:
+            self.assertEqual(call.kwargs["model"], "deepseek-flash")
+            self.assertEqual(call.kwargs["extra_body"], {"thinking": {"type": "disabled"}})
+        by_term = {term["term"]: term for term in result}
+        self.assertEqual({t: item["vote_count"] for t, item in by_term.items()}, {"苍  砚": 1, "听潮针": 2, "机关式:旋刃": 1})
+        self.assertEqual(by_term["苍  砚"]["category"], "角色名")
+        needle = by_term["听潮针"]
+        self.assertEqual(needle["candidate_source"], "structured_key")
+        self.assertEqual(needle["source_key"], "Table,FItem_2_ItemName")
+        self.assertEqual(needle["raw_source_span"], (0, 3))
+        replayed = replay_extraction(output / "raw_data/extraction", self.source, self.glossary, "gujian", self.opts)
+        self.assertEqual(next(t for t in replayed if t["term"] == "听潮针")["source_occurrences"], needle["source_occurrences"])
 
     def test_replay_rejects_wrong_source(self):
         self.run_fixture()

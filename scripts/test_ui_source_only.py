@@ -20,6 +20,9 @@ sys.path.insert(0, str(ROOT))
 import core.header_detect as header_detect
 import ui.ui_backend as backend
 
+# These UI contracts use a fake task; preflight must remain offline as well.
+backend.test_api_connection = lambda _cfg, service="main": (True, f"{service} offline connection fixture")
+
 
 results = []
 

@@ -2,7 +2,7 @@
 
 # 主生成服务（提取 + 翻译）
 DEFAULT_API_BASE = "https://api.vectorengine.ai/v1"
-DEFAULT_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_MODEL = "deepseek-flash"
 DEFAULT_PROFILE = "yanyun"
 
 # 辅助服务模型；密钥和地址默认继承主生成服务

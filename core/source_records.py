@@ -166,6 +166,50 @@ def bind_context(terms, records):
             term["source_occurrences"] = [r.occurrence(term["term"]) for r in records if r.text == record.text]
 
 
+def structured_name_candidates(records, profile, existing, votes):
+    """Recover complete names backed by a naming key and a same-row model vote."""
+    config = profile.get("structured_names") or {}
+    by_key = config.get("categories_by_key") or {}
+    if not by_key:
+        return []
+    allowed = set(profile.get("term_categories", [])) - set(profile.get("filterable_categories", []))
+    rules = [(re.compile(key), category) for key, category in by_key.items() if category in allowed]
+    exclusions = [re.compile(pattern) for pattern in config.get("exclude", [])]
+    names = {term["term"].casefold() for term in existing}
+    exact_rows = {
+        occurrence["row_id"]
+        for term in existing
+        for occurrence in term.get("source_occurrences", [])
+        if normalized(occurrence["source_clean"]) == normalized(term["term"])
+    }
+    supporting_rounds = {}
+    for vote in votes:
+        key = (vote.get("row_id"), normalized(vote["term"]))
+        supporting_rounds.setdefault(key, set()).add(vote["_vote"])
+
+    candidates = []
+    for record in records:
+        term = record.source
+        if term.casefold() in names or record.row_id in exact_rows:
+            continue
+        rounds = supporting_rounds.get((record.row_id, normalized(term)))
+        if not rounds:
+            continue
+        categories = {category for pattern, category in rules if pattern.fullmatch(record.key)}
+        if len(categories) != 1:
+            continue
+        if (len(term.splitlines()) != 1 or not any(char.isalpha() for char in term)
+                or _VAR_RE.search(record.raw_source or term)
+                or any(pattern.fullmatch(term) for pattern in exclusions)):
+            continue
+        candidates.append({
+            "term": term, "category": categories.pop(), "row_id": record.row_id,
+            "candidate_source": "structured_key", "vote_count": len(rounds),
+            "note": "按名称字段及模型全名票补提，待审核",
+        })
+    return candidates
+
+
 def batch_match_context(terms, source_texts, source_keys=None, source_language=DEFAULT_SOURCE_LANGUAGE,
                         target_language=DEFAULT_TARGET_LANGUAGE):
     bind_context(terms, records_from_texts(source_texts, source_keys, source_language, target_language))

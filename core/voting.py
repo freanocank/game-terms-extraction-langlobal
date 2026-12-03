@@ -2,7 +2,103 @@
 
 from collections import defaultdict
 from core.responses import PipelineIncompleteError, ResponseValidationError, validate_terms
-from core.source_records import select_record
+from core.source_records import normalized, select_record, text_span
+
+
+def _term_from_item(item):
+    return (item.get("term") or item.get("source_term") or item.get("zh_term") or "").strip()
+
+
+def _source_index_record(value, records):
+    try:
+        index = int(value)
+    except (TypeError, ValueError):
+        return None
+    return records[index] if 0 <= index < len(records) else None
+
+
+def _record_matches(item, record):
+    """Require literal evidence in one source cell before binding a term."""
+    term = _term_from_item(item)
+    if not text_span(term, record.source):
+        return False
+    quote = (item.get("source_quote") or "").strip()
+    if quote and (not text_span(quote, record.source) or not text_span(term, quote)):
+        return False
+    return True
+
+
+def _unambiguous_record(term, records, source_quote=""):
+    """Find a deterministic row using only exact source spans."""
+    matches = [
+        record for record in records
+        if text_span(term, record.source)
+        and (not source_quote or text_span(source_quote, record.source))
+    ]
+    exact_rows = [record for record in matches if normalized(record.source) == normalized(term)]
+    if len(exact_rows) == 1:
+        return exact_rows[0]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _resolve_record(item, records, repair_rows=False):
+    """Resolve new source_index/source_quote output and legacy row_id output."""
+    term = _term_from_item(item)
+    row_id = item.get("row_id") or item.get("source_row_id")
+    source_index = item.get("source_index")
+    indexed = _source_index_record(source_index, records) if source_index is not None else None
+    record = None
+    if row_id:
+        record = select_record({"term": term, "row_id": row_id}, records)
+        if record is not None and not _record_matches(item, record):
+            record = None
+    if record is None and indexed is not None and _record_matches(item, indexed):
+        record = indexed
+    if record is None and repair_rows and (not row_id or row_id in {r.row_id for r in records}):
+        record = _unambiguous_record(term, records, (item.get("source_quote") or "").strip())
+    return record, row_id, source_index
+
+
+def normalize_response_terms(response, records, repair_rows=False, drop_unmatched=False):
+    """Normalize model terms against source rows before vote aggregation.
+
+    The model is not trusted to bind a term to a row. With ``repair_rows`` the
+    row_id is corrected only when the exact source span identifies one row. With
+    ``drop_unmatched`` terms that cannot be grounded are removed; this keeps the
+    pipeline moving while preserving the invariant that every retained term is
+    a literal source span.
+    """
+    parsed = validate_terms(response.get("extracted_terms"))
+    kept, repairs, dropped = [], [], []
+    known_rows = {record.row_id for record in records}
+    for item in parsed["terms"]:
+        term = _term_from_item(item)
+        record, row_id, source_index = _resolve_record(item, records, repair_rows=repair_rows)
+        indexed = _source_index_record(source_index, records) if source_index is not None else None
+        index_repaired = (
+            record is not None and source_index is not None
+            and (indexed is None or indexed.row_id != record.row_id)
+        )
+        if record is not None and ((row_id and record.row_id != row_id) or index_repaired):
+            item = {**item, "row_id": record.row_id}
+            repairs.append((term, row_id or f"source_index={source_index}", record.row_id))
+        if record is None:
+            if drop_unmatched and (not row_id or row_id in known_rows):
+                dropped.append((term, row_id or ""))
+                continue
+            if not row_id and source_index is None:
+                raise ResponseValidationError("提取响应缺少 source_index/source_quote，无法核对来源行")
+            raise ResponseValidationError(f"{response.get('custom_id', '')}: 术语未命中指定来源行")
+        if not item.get("row_id"):
+            item = {**item, "row_id": record.row_id}
+        kept.append(item)
+    parsed = {**parsed, "terms": kept}
+    response["extracted_terms"] = parsed
+    if repairs:
+        response["row_repairs"] = repairs
+    if dropped:
+        response["row_drops"] = dropped
+    return response
 
 
 def ensure_complete(raw_votes, expected_chunks):
@@ -28,13 +124,15 @@ def ensure_complete(raw_votes, expected_chunks):
         raise PipelineIncompleteError("提取", failures)
 
 
-def collect_llm_votes(raw_votes, records_by_chunk=None):
+def collect_llm_votes(raw_votes, records_by_chunk=None, repair_rows=False, drop_unmatched=False):
     votes = []
     for vote_id, responses in enumerate(raw_votes):
         for i, response in enumerate(responses):
-            for item in validate_terms(response.get("extracted_terms"))["terms"]:
+            terms = validate_terms(response.get("extracted_terms"))["terms"]
+            previous_vote_count = len(votes)
+            for item in terms:
                 candidate = {
-                    "term": (item.get("term") or item.get("source_term") or item.get("zh_term")).strip(),
+                    "term": _term_from_item(item),
                     "category": item.get("category", "").strip(),
                     "target_term": (item.get("target_term") or item.get("eng_term") or "").strip(),
                     "_vote": vote_id,
@@ -42,21 +140,22 @@ def collect_llm_votes(raw_votes, records_by_chunk=None):
                 if item.get("row_id"):
                     candidate["row_id"] = item["row_id"]
                 if records_by_chunk:
-                    if not item.get("row_id"):
-                        raise ResponseValidationError("提取响应缺少 row_id，无法核对来源行")
                     records = records_by_chunk.get(response.get("source_file"))
                     if records is None and response.get("source_file"):
                         raise ResponseValidationError("响应的 chunk 标识不属于本批请求")
                     if records is None:
                         records = list(records_by_chunk.values())[i]
-                    record = select_record(candidate, records)
-                    if item.get("row_id") and record is None:
+                    record, row_id, source_index = _resolve_record(item, records, repair_rows=repair_rows)
+                    if record is None and drop_unmatched and (not row_id or row_id in {r.row_id for r in records}):
+                        continue
+                    if record is None:
+                        if not row_id and source_index is None:
+                            raise ResponseValidationError("提取响应缺少 source_index/source_quote，无法核对来源行")
                         raise ResponseValidationError(f"{response.get('custom_id', '')}: 术语未命中指定来源行")
-                    if record:
-                        candidate["row_id"] = record.row_id
-                    else:
-                        candidate["target_term"] = ""
+                    candidate["row_id"] = record.row_id
                 votes.append(candidate)
+            if len(votes) == previous_vote_count and (terms or response.get("row_drops")):
+                raise ResponseValidationError("提取结果中的术语均无法对应原文")
     return votes
 
 

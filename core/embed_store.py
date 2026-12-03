@@ -4,10 +4,14 @@
 import sqlite3
 import threading
 import hashlib
+import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import numpy as np
 from openai import OpenAI
 from config_template import DEFAULT_EMBEDDING_MODEL
+from core.service_errors import ServiceRequestError
+
+logger = logging.getLogger("pipeline")
 
 
 class EmbedStore:
@@ -59,11 +63,25 @@ class EmbedStore:
             return conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0]
 
     def _encode(self, texts: list) -> np.ndarray:
-        client = self._client()
+        client = None
         try:
+            client = self._client()
             resp = client.embeddings.create(model=self.model, input=texts)
+        except Exception as exc:
+            raise ServiceRequestError(
+                "embedding", self.base_url, self.model, exc, secrets=(self.api_key,),
+            ) from exc
         finally:
-            client.close()
+            if client is not None:
+                client.close()
+        usage = getattr(resp, "usage", None)
+        total_tokens = getattr(usage, "total_tokens", 0) or 0
+        prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
+        completion_tokens = getattr(usage, "completion_tokens", 0) or 0
+        logger.info(
+            "[embedding] total_tokens=%s prompt_tokens=%s completion_tokens=%s inputs=%s",
+            total_tokens, prompt_tokens, completion_tokens, len(texts),
+        )
         result = np.array([d.embedding for d in resp.data], dtype=np.float32)
         if self._dim is None:
             self._dim = result.shape[1]

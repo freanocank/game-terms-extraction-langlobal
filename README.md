@@ -65,6 +65,12 @@ For non-default source languages, legacy Chinese-specific profile rules are not 
 
 The Settings page exposes four OpenAI-compatible services: primary extraction/translation, NER pre-scan, Embedding, and Excel header detection. Auxiliary services inherit the primary key and Base URL by default, but each can use independent credentials, endpoint, and model.
 
+Changing the primary key or Base URL expands the affected auxiliary settings for review. Auxiliary model choices remain independent; NER and header detection offer a “use current primary model” action, while Embedding requires a supported embedding model and matching provider credentials.
+
+Before starting or resuming a task, the UI checks the primary service and, only when a non-empty paired reference glossary and AI translation require it, Embedding. Required-service failures block the worker and identify the service, endpoint, model, and HTTP status. Correct the settings and use the recheck action to retry. Successful checks are reused in memory only while the effective key, endpoint, and model match. NER retains its degradable behavior, and failed header detection still permits manual column selection.
+
+Manual column choices survive a visit to Settings. The UI warns about date columns and mismatched language headers, and blocks identical reference source/target columns.
+
 API keys stay in process memory only. They are never written to `.ui_config.json`, checkpoints, logs, or exports. Configure them in the UI after startup or provide environment variables:
 
 | Service | Key | Base URL | Model |
@@ -81,6 +87,7 @@ source.xlsx + optional existing glossary.xlsx
   ├─ column auto-detection (source / Key / aligned target / language-pair glossary columns)
   ├─ NER pre-scan (names/places)
   ├─ LLM term extraction (3-round voting; keep unanimous items)
+  ├─ Gujian profile: recover mapped item, character, and skill names with one or more same-row full-name votes
   └─ unified translation resolution (exact glossary → optional aligned target row → AI for unresolved terms by default)
         ├─ results.xlsx (raw results with debug fields)
         └─ 候选术语_模板.xlsx (8-column annotation template with source-row Key; review_status=unreviewed)

@@ -24,7 +24,7 @@ from core.responses import PipelineIncompleteError, ResponseValidationError, cha
 from core.retry import retry_async
 from core.run_manifest import extraction_manifest, validate_resume
 from core.source_records import prepare_source_records, unique_records, bind_context, records_from_texts, text_span
-from core.voting import ensure_complete, collect_llm_votes, count_llm_votes, consolidate_terms
+from core.voting import ensure_complete, collect_llm_votes, count_llm_votes, consolidate_terms, normalize_response_terms
 
 
 def reply(content='{"terms": []}', finish="stop"):
@@ -36,11 +36,18 @@ def response(terms=None, chunk="c0", error=None):
 
 
 class ResponseTests(unittest.TestCase):
-    def test_prompt_example_is_valid_json_with_row_ids(self):
+    def test_model_chunk_hides_business_row_id(self):
+        rendered = main._model_chunk_text(records_from_texts(["闪避"])[0:1])
+        self.assertIn("[source_index=0] 闪避", rendered)
+        self.assertNotIn("row-2", rendered)
+
+    def test_prompt_example_uses_block_local_source_fields(self):
         from core.prompt_base import build_user_prompt
-        prompt = build_user_prompt({}, "[row-2] 墨门", include_context=False)
+        prompt = build_user_prompt({}, "[source_index=0] 墨门", include_context=False)
         example, _ = json.JSONDecoder().raw_decode(prompt.split("输出格式（JSON）：\n", 1)[1])
-        self.assertTrue(all("row_id" in term for term in example["terms"]))
+        self.assertTrue(all("source_index" in term and "source_quote" in term for term in example["terms"]))
+        self.assertIn("source_quote 必须与 term 完全相同", prompt)
+        self.assertNotIn('"row_id"', prompt.split("输出格式（JSON）：\n", 1)[1].split("}\n\n", 1)[0])
 
     def test_ner_failure_is_logged_as_degraded_and_closes_client(self):
         from core.ner import ner_scan
@@ -193,27 +200,73 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(term["source_row_id"], "row-2")
         self.assertEqual(main._aligned_target_value(term, True), "")
 
-    def test_latin_name_can_touch_han_text(self):
-        records = records_from_texts(["ZH: 她和Robin一起去见会长。 | EN: She and Robin visit the leader."])
-        reply = response([{"term": "Robin", "row_id": "row-2", "target_term": "Robin"}])
-        [candidate] = count_llm_votes(collect_llm_votes([[reply] for _ in range(3)], {"c0": records}))
-
+    def test_latin_name_can_touch_han_text_in_source_and_target(self):
+        records = records_from_texts(["ZH: 她和Robin一起去见Robinson。 | EN: Robin joined her to visit Robinson."])
+        source = response([
+            {"term": "Robin", "row_id": "row-2", "target_term": "Robin"},
+            {"term": "son", "row_id": "row-2"},
+        ])
+        normalize_response_terms(source, records, repair_rows=True, drop_unmatched=True)
+        votes = collect_llm_votes([[source] for _ in range(3)], {"c0": records})
+        [candidate] = count_llm_votes(votes)
         self.assertEqual(candidate["term"], "Robin")
         bind_context([candidate], records)
         self.assertEqual(candidate["source_span"], (2, 7))
         self.assertEqual(main._aligned_target_value(candidate, True), "Robin")
 
-    def test_invalid_word_fragment_is_not_a_valid_empty_round(self):
+    def test_completely_unverified_round_differs_from_a_genuine_empty_round(self):
         records = records_from_texts(["她和Robinson一起去见会长。"])
-        invalid = response([{"term": "Robin", "row_id": "row-2"}])
+        bad = response([{"term": "Robin", "row_id": "row-2"}])
         with self.assertRaisesRegex(ResponseValidationError, "未命中指定来源行"):
-            collect_llm_votes([[invalid]], {"c0": records})
+            collect_llm_votes([[bad]], {"c0": records})
+        normalize_response_terms(bad, records, repair_rows=True, drop_unmatched=True)
+        with self.assertRaisesRegex(ResponseValidationError, "均无法对应原文"):
+            collect_llm_votes([[bad]], {"c0": records})
         self.assertEqual(collect_llm_votes([[response([])]], {"c0": records}), [])
 
     def test_unknown_row_id(self):
         raw = [[response([{"term": "墨门", "row_id": "row-999"}])] for _ in range(3)]
         with self.assertRaises(ResponseValidationError):
             collect_llm_votes(raw, {"c0": records_from_texts(["墨门"])})
+
+    def test_known_wrong_row_is_repaired_only_by_exact_source_evidence(self):
+        raw = [[response([{"term": "闪避", "row_id": "row-3"}])] for _ in range(3)]
+        records = records_from_texts(["闪避", "按方向闪躲"])
+        votes = collect_llm_votes(
+            raw, {"c0": records}, repair_rows=True, drop_unmatched=True,
+        )
+        self.assertEqual({vote["row_id"] for vote in votes}, {"row-2"})
+
+    def test_noncontiguous_term_is_dropped_without_fuzzy_repair(self):
+        response_data = response([{"term": "清气", "row_id": "row-2"}])
+        normalize_response_terms(
+            response_data, records_from_texts(["清浊二气"]),
+            repair_rows=True, drop_unmatched=True,
+        )
+        self.assertEqual(response_data["extracted_terms"]["terms"], [])
+        self.assertEqual(response_data["row_drops"], [("清气", "row-2")])
+
+    def test_source_index_is_bound_to_real_row_after_extraction(self):
+        raw = [[response([{"term": "闪避", "source_index": "0", "source_quote": "闪避"}])] for _ in range(3)]
+        records = records_from_texts(["闪避", "按方向闪躲"])
+        votes = collect_llm_votes(raw, {"c0": records}, repair_rows=True, drop_unmatched=True)
+        self.assertEqual({vote["row_id"] for vote in votes}, {"row-2"})
+
+    def test_wrong_source_index_is_repaired_from_exact_quote(self):
+        data = response([{"term": "闪避", "source_index": 1, "source_quote": "闪避"}])
+        normalize_response_terms(
+            data, records_from_texts(["闪避", "按方向闪躲"]), repair_rows=True, drop_unmatched=True,
+        )
+        item = data["extracted_terms"]["terms"][0]
+        self.assertEqual(item["row_id"], "row-2")
+        self.assertEqual(data["row_repairs"], [("闪避", "source_index=1", "row-2")])
+
+    def test_source_quote_must_be_contiguous_in_the_bound_row(self):
+        data = response([{"term": "清气", "source_index": 0, "source_quote": "清气"}])
+        normalize_response_terms(
+            data, records_from_texts(["清浊二气"]), repair_rows=True, drop_unmatched=True,
+        )
+        self.assertEqual(data["extracted_terms"]["terms"], [])
 
     def test_target_word_boundaries_and_case(self):
         term = {"term": "术", "target_term": "art", "source_text": "ZH: 术 | EN: Martial"}
@@ -236,6 +289,38 @@ class ProvenanceTests(unittest.TestCase):
 
 
 class ExtractorTests(unittest.TestCase):
+    def test_extraction_requests_json_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            extractor, _ = self.make_extractor(directory, AsyncMock(return_value=reply()))
+            params = extractor._build_api_params("system", "user", "claude-opus-4-8", 0, 100)
+            self.assertEqual(params["response_format"], {"type": "json_object"})
+
+    def test_unsupported_json_mode_falls_back_once(self):
+        class UnsupportedFormatError(Exception):
+            status_code = 400
+
+            def __str__(self):
+                return "response_format is not supported"
+
+        with tempfile.TemporaryDirectory() as directory:
+            call = AsyncMock(side_effect=[
+                UnsupportedFormatError(),
+                reply('{"terms": [{"term": "墨门", "source_index": 0, "source_quote": "墨门"}]}'),
+            ])
+            extractor, _ = self.make_extractor(directory, call, validation_retries=1)
+
+            async def run():
+                args = ("[source_index=0] 墨门", "id", asyncio.Semaphore(1), "system", "prompt", "claude-opus-4-8", 0, 100, "c0")
+                return await extractor._process_single_text_async(*args, records=records_from_texts(["墨门"]))
+
+            result = extractor.run_sync(run())
+            self.assertNotIn("error", result)
+            self.assertEqual(call.await_count, 2)
+            first_params = call.await_args_list[0].kwargs
+            second_params = call.await_args_list[1].kwargs
+            self.assertIn("response_format", first_params)
+            self.assertNotIn("response_format", second_params)
+
     def test_provider_error_does_not_persist_key(self):
         with tempfile.TemporaryDirectory() as directory:
             extractor, _ = self.make_extractor(directory, AsyncMock(side_effect=RuntimeError("rejected test-key")))
@@ -276,10 +361,28 @@ class ExtractorTests(unittest.TestCase):
             extractor.run_sync(run())
             self.assertEqual(call.await_count, 2)
 
-    def make_extractor(self, directory, call):
+    def test_invalid_json_is_retried_and_usage_is_logged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            malformed = reply('{"terms": [{"term": "墨门", "source_quote": "坏"引号"}]}')
+            malformed.usage = SimpleNamespace(total_tokens=7, prompt_tokens=5, completion_tokens=2)
+            call = AsyncMock(side_effect=[malformed, reply('{"terms": [{"term": "墨门", "row_id": "row-2"}]}')])
+            extractor, _ = self.make_extractor(directory, call, validation_retries=1)
+            async def run():
+                args = ("[source_index=0] 墨门", "id", asyncio.Semaphore(1), "system", "prompt", "model", 0, 100, "c0")
+                result = await extractor._process_single_text_async(*args, records=records_from_texts(["墨门"]))
+                self.assertNotIn("error", result)
+            extractor.run_sync(run())
+            self.assertEqual(call.await_count, 2)
+            first_log = json.loads(extractor._exchange_log_file.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(first_log["usage"]["total_tokens"], 7)
+
+    def make_extractor(self, directory, call, validation_retries=0):
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=call)), close=AsyncMock())
         with patch("core.llm_extractor.AsyncOpenAI", return_value=client):
-            extractor = LLMExtractor("test-key", "https://example.invalid/v1", directory, directory)
+            extractor = LLMExtractor(
+                "test-key", "https://example.invalid/v1", directory, directory,
+                validation_retries=validation_retries,
+            )
         self.addCleanup(extractor.close)
         return extractor, client
 

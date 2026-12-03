@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
 """Streamlit regression checks for the localized results view and charts."""
 
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
+
+import ui.ui_backend as backend
+
+# This fixture checks ZH→EN labels independently of the user's saved project.
+isolated_config = tempfile.TemporaryDirectory()
+backend.CONFIG_FILE = Path(isolated_config.name) / "config.json"
+backend.CONFIG_FILE.write_text(json.dumps({"source_language": "zh-Hans", "target_language": "en"}))
 
 
 results = []
@@ -76,4 +85,5 @@ ck("many categories are grouped in the chart with a complete readable table",
 
 passed = sum(1 for _, ok in results if ok)
 print(f"\n{passed}/{len(results)} passed")
+isolated_config.cleanup()
 sys.exit(0 if passed == len(results) else 1)

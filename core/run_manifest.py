@@ -14,7 +14,7 @@ def extraction_manifest(source_path, glossary, profile, opts, base_url, model):
     )}
     target_col, glossary_source, glossary_target = resolved_columns(opts)
     return {
-        "version": 2,
+        "version": 3,
         "source_hash": fingerprint(Path(source_path).read_bytes().hex()),
         "glossary_keys": sorted(glossary), "profile": profile,
         "languages": [opts.source_language, opts.target_language],

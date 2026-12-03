@@ -8,6 +8,7 @@ import hashlib
 import shutil
 import tempfile
 import datetime
+from dataclasses import replace
 from html import escape
 from io import BytesIO
 from pathlib import Path
@@ -40,6 +41,15 @@ from ui.ui_backend import (
     load_ckpt_meta, resolve_service_settings, SERVICE_LABELS,
     PERSISTED_CONFIG_FIELDS,
 )
+
+from core.service_errors import safe_service_url
+from ui.service_checks import (
+    service_signature, current_test_result,
+    required_services, check_run_services, inherited_service_changes,
+)
+from ui.column_checks import review_column_mapping, reference_needs_embedding
+
+_reference_needs_embedding = st.cache_data(show_spinner=False)(reference_needs_embedding)
 
 LOGO = str(ROOT / "assets" / "logo.jpeg")
 st.set_page_config(page_title="游戏术语提取工具 — Langlobal", page_icon=LOGO, layout="wide")
@@ -514,10 +524,13 @@ def _run_blockers(source_ready: bool, cfg, task, needs_embedding: bool = False) 
         blockers.append("选择 AI 模型")
     if not cfg.profile:
         blockers.append("选择项目提取规则")
-    if not resolve_service_settings(cfg, "ner").api_key:
-        blockers.append("填写人名/地名预识别（NER）服务 API 密钥，或让其继承主服务")
-    if needs_embedding and not resolve_service_settings(cfg, "embedding").api_key:
-        blockers.append("填写术语相似度匹配（Embedding）服务 API 密钥，或让其继承主服务")
+    for service in required_services(needs_embedding):
+        settings = resolve_service_settings(cfg, service)
+        if not settings.api_key or not settings.api_base or not settings.model:
+            blockers.append(f"在设置中补全{SERVICE_LABELS[service]}的密钥、地址和模型")
+        result = current_test_result(cfg, service, st.session_state, resolve_service_settings)
+        if result and not result["ok"]:
+            blockers.append(f"修复{SERVICE_LABELS[service]}后重新检查连接")
     if task is not None and task.is_running:
         blockers.append("等待当前任务结束")
     return blockers
@@ -557,6 +570,9 @@ for _key in (
     _pending = f"_pending_{_key}"
     if _pending in st.session_state:
         st.session_state[_key] = st.session_state.pop(_pending)
+    elif _key in st.session_state:
+        # Preserve choices while their widgets are hidden on the Settings page.
+        st.session_state[_key] = st.session_state[_key]
 
 
 def _ensure_selection(key: str, cfg_attr: str, options: list[str]):
@@ -593,6 +609,7 @@ def _retry_header_detection():
         if key in st.session_state
     }
     st.session_state._retry_col_detection = True
+    st.session_state._retry_manual_context = st.session_state.get("_col_input_context")
     st.session_state.pop("_col_detected", None)
 
 
@@ -622,9 +639,7 @@ def _sync_cfg():
 
 
 def _service_signature(cfg: RunConfig, service: str) -> str:
-    effective = resolve_service_settings(cfg, service)
-    payload = "\0".join((effective.api_key or "", effective.api_base or "", effective.model or ""))
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return service_signature(cfg, service, resolve_service_settings)
 
 
 def _show_api_test_result(state_key: str, signature: str):
@@ -633,6 +648,30 @@ def _show_api_test_result(state_key: str, signature: str):
         st.session_state.pop(state_key, None)
         return
     (st.success if result.get("ok") else st.error)(result.get("message", "连接测试未返回结果。"))
+
+
+def _show_run_service_results(cfg, needs_embedding: bool):
+    for service in required_services(needs_embedding):
+        result = current_test_result(cfg, service, st.session_state, resolve_service_settings)
+        if result and not result["ok"]:
+            st.error(result["message"])
+    ner = current_test_result(cfg, "ner", st.session_state, resolve_service_settings)
+    if ner and not ner["ok"]:
+        st.warning("NER 预识别服务不可用；提取仍可继续，将按现有降级流程处理，可能漏提部分专名。\n\n" + ner["message"])
+
+
+def _check_run_service_connections(cfg, needs_embedding: bool, force: bool = False):
+    with st.spinner("正在检查本次任务需要的 API 服务…"):
+        ready = check_run_services(
+            cfg, needs_embedding, st.session_state, resolve_service_settings,
+            test_api_connection, force=force,
+        )
+    return ready
+
+
+def _use_main_chat_model(cfg, service: str):
+    setattr(cfg, f"{service}_model", cfg.model)
+    st.session_state[f"{service}_model_widget"] = cfg.model
 
 
 def _render_aux_service_editor(cfg: RunConfig, service: str, title: str,
@@ -670,18 +709,19 @@ def _render_aux_service_editor(cfg: RunConfig, service: str, title: str,
                     key=f"{service}_api_base_widget",
                 ),
             )
-    setattr(
-        cfg,
-        f"{service}_model",
-        st.text_input(
-            model_label,
-            value=getattr(cfg, f"{service}_model"),
-            key=f"{service}_model_widget",
-        ),
-    )
+    model_widget = f"{service}_model_widget"
+    if model_widget not in st.session_state:
+        st.session_state[model_widget] = getattr(cfg, f"{service}_model")
+    setattr(cfg, f"{service}_model", st.text_input(model_label, key=model_widget))
     effective = resolve_service_settings(cfg, service)
     source = "密钥与地址继承主服务；模型单独配置" if use_main else "使用自定义项（空项仍继承主服务）"
-    st.caption(f"当前：{source} · 模型 `{effective.model or '未设置'}`")
+    st.caption(f"当前：{source} · 地址 `{safe_service_url(effective.api_base)}` · 模型 `{effective.model or '未设置'}`")
+    if service in {"ner", "detect"} and effective.model != cfg.model:
+        st.button(
+            "使用当前主生成模型", key=f"use_main_model_{service}",
+            on_click=_use_main_chat_model, args=(cfg, service),
+            help="将此辅助服务的模型改为当前主生成模型；地址和密钥保持当前选择。",
+        )
     signature = _service_signature(cfg, service)
     result_key = f"api_test_result_{service}"
     if st.button(f"测试{title}连接", key=f"test_{service}_service"):
@@ -731,6 +771,7 @@ if page_id == "settings":
         st.success(settings_notice)
 
     cfg = st.session_state.cfg
+    previous_api_config = replace(cfg)
 
     # ── API ──────────────────────────────────────────
     st.header("主生成服务")
@@ -794,7 +835,20 @@ if page_id == "settings":
                 _sync_cfg()
                 st.rerun()
 
-    with st.expander("辅助 API 服务（可分别配置）", expanded=False):
+    if inherited_service_changes(previous_api_config, cfg, resolve_service_settings):
+        st.session_state._api_inheritance_review = True
+    review_services = [service for service in ("ner", "embedding", "detect")
+                       if not (current_test_result(cfg, service, st.session_state, resolve_service_settings) or {}).get("ok")]
+    review_inheritance = bool(st.session_state.get("_api_inheritance_review") and review_services)
+    if review_inheritance:
+        st.warning(
+            "主生成服务的密钥或地址已更改，继承它的辅助服务也会使用新配置。"
+            "辅助模型仍保持各自选择，请展开下方设置并分别测试。"
+            "NER 和表头识别可使用当前主生成模型；术语匹配需要供应商支持的向量模型。"
+        )
+    else:
+        st.session_state.pop("_api_inheritance_review", None)
+    with st.expander("辅助 API 服务（可分别配置）", expanded=review_inheritance):
         st.info(
             "默认沿用主生成服务的密钥和地址。若不同能力由不同供应商提供，请关闭对应的继承选项并填写独立配置。"
         )
@@ -962,7 +1016,7 @@ if page_id == "settings":
     detect_service = resolve_service_settings(cfg, "detect")
     detect_sig = (detect_service.api_key, detect_service.api_base, detect_service.model)
     if st.session_state.get("_detect_service_sig") not in (None, detect_sig):
-        st.session_state.pop("_col_detected", None)
+        _retry_header_detection()
     st.session_state._detect_service_sig = detect_sig
 
 # ═══════════════════════════════════════════════════════════
@@ -1083,7 +1137,14 @@ elif page_id == "process":
         detect_service = resolve_service_settings(cfg, "detect")
         detected_info = {}
         detection_errors = []
+        input_context = (
+            hashlib.sha256(eff_src or b"").hexdigest(), hashlib.sha256(eff_gl or b"").hexdigest(),
+            cfg.source_language, cfg.target_language,
+        )
         preserve_manual_on_failure = bool(st.session_state.pop("_retry_col_detection", False))
+        retry_context = st.session_state.pop("_retry_manual_context", None)
+        preserve_manual_on_failure = preserve_manual_on_failure and retry_context == input_context
+        st.session_state._col_input_context = input_context
         retry_manual_values = st.session_state.pop("_retry_manual_values", {})
         if eff_src:
             try:
@@ -1342,6 +1403,22 @@ elif page_id == "process":
         src_en_col = st.session_state.get("_src_en_col", -1)
         key_col = st.session_state.get("_key_col", -1)
 
+    mapping_errors = []
+    if col_info:
+        for label, headers, source_column, target_column in (
+            ("源文本", col_info.get("src_headers", []), src_col, src_en_col),
+            ("参考术语表", col_info.get("gl_headers", []), gl_cn_col, gl_en_col),
+        ):
+            errors, warnings = review_column_mapping(
+                headers, source_column, target_column,
+                cfg.source_language, cfg.target_language, label,
+            )
+            mapping_errors.extend(errors)
+            for message in warnings:
+                st.warning(message)
+        for message in mapping_errors:
+            st.error(message)
+
     # ── Checkpoint status ──────────────────────
     ckpt_root = ROOT / "output" / "_checkpoints"
     all_ckpts = []
@@ -1444,7 +1521,8 @@ elif page_id == "process":
                     pair = f"{c['source_language']}→{c['target_language']}"
                     st.caption(f"{ts} · {pair} · {c['chunk_idx']}/{c['total']} 个批次 · {c['terms']} 条术语{fn_info}{extra}")
                 with col_c2:
-                    if st.button("继续任务", key=f"resume_{c['name']}", disabled=not has_files, width="stretch"):
+                    task_running = st.session_state.task is not None and st.session_state.task.is_running
+                    if st.button("继续任务", key=f"resume_{c['name']}", disabled=not has_files or task_running, width="stretch"):
                         cfg.profile = c.get("profile") or cfg.profile
                         cfg.model = c.get("model") or cfg.model
                         st.session_state._pending_sel_profile = cfg.profile
@@ -1467,12 +1545,33 @@ elif page_id == "process":
                             cfg.embedding_use_main = bool(c["embedding_use_main"])
                         cfg.embedding_api_base = c.get("embedding_api_base") or cfg.embedding_api_base
                         cfg.embedding_model = c.get("embedding_model") or cfg.embedding_model
-                        missing = []
-                        for service in ("main", "ner", "embedding"):
-                            if not resolve_service_settings(cfg, service).api_key:
-                                missing.append(SERVICE_LABELS[service])
-                        if missing:
-                            st.error("无法继续：请先在设置中填写 " + "、".join(missing) + "的 API 密钥。")
+                        resume_errors, resume_warnings = [], []
+                        try:
+                            resume_glossary = gl_path.read_bytes()
+                            for label, columns, source_column, target_column in (
+                                ("源文本", pd.read_excel(src_path, nrows=0).columns,
+                                 c.get("src_col", 0), c.get("src_en_col", 1) if cfg.bilingual else -1),
+                                ("参考术语表", pd.read_excel(BytesIO(resume_glossary), nrows=0).columns,
+                                 c.get("gl_cn_col", 0), c.get("gl_en_col", 1)),
+                            ):
+                                errors, warnings = review_column_mapping(
+                                    columns, source_column, target_column,
+                                    cfg.source_language, cfg.target_language, label,
+                                )
+                                resume_errors.extend(errors)
+                                resume_warnings.extend(warnings)
+                            resume_needs_embedding = _reference_needs_embedding(
+                                resume_glossary, c.get("gl_cn_col", 0),
+                                c.get("gl_en_col", 1), cfg.no_translate,
+                            )
+                        except Exception as exc:
+                            resume_errors.append(f"无法读取该任务的输入文件或列配置：{exc}")
+                        for message in resume_warnings:
+                            st.warning(message)
+                        if resume_errors:
+                            st.error("无法继续：" + "；".join(resume_errors))
+                        elif not _check_run_service_connections(cfg, resume_needs_embedding, force=True):
+                            _show_run_service_results(cfg, resume_needs_embedding)
                         else:
                             task = ProcessingTask()
                             task.start(str(src_path), str(gl_path), cfg,
@@ -1504,12 +1603,18 @@ elif page_id == "process":
     st.divider()
 
     _step_heading(2, "开始提取")
-    blockers = _run_blockers(
-        eff_src is not None,
-        cfg,
-        st.session_state.task,
-        needs_embedding=eff_gl is not None and not cfg.no_translate,
+    needs_embedding = (
+        _reference_needs_embedding(eff_gl, gl_cn_col, gl_en_col, cfg.no_translate)
+        if not st.session_state.get("_col_errors") else False
     )
+    blockers = _run_blockers(
+        eff_src is not None, cfg, st.session_state.task, needs_embedding=needs_embedding,
+    )
+    blockers.extend(mapping_errors)
+    _show_run_service_results(cfg, needs_embedding)
+    if st.button("重新检查所需服务", disabled=st.session_state.task is not None and st.session_state.task.is_running):
+        _check_run_service_connections(cfg, needs_embedding, force=True)
+        st.rerun()
     if st.session_state.get("_col_errors"):
         blockers.append("修正无法读取的输入文件")
     if not language_pair_valid:
@@ -1522,6 +1627,8 @@ elif page_id == "process":
     with col_btn1:
         if st.button("开始提取术语", type="primary", disabled=not can_run, width="stretch",
                      help=None if can_run else "请先完成页面列出的必需项"):
+            if not _check_run_service_connections(cfg, needs_embedding):
+                st.rerun()
             tmp_dir = Path(tempfile.mkdtemp())
             src_path = tmp_dir / eff_src_name
             src_path.write_bytes(eff_src)
@@ -1612,7 +1719,7 @@ elif page_id == "process":
                     if "Cancelled" in str(task.error):
                         st.warning("任务已取消，可稍后从可恢复任务继续。")
                     else:
-                        st.error(f"提取失败：{task.error}。请检查输入文件和 API 设置后重试。")
+                        st.error(f"提取失败：{task.error}")
                 else:
                     st.success(f"提取完成：共获得 {len(task.results)} 条术语，可在“结果与导出”中查看和下载。")
                     st.session_state.task_results = task.results
@@ -2026,3 +2133,4 @@ with st.sidebar:
             }
 
     _show_api_test_result("api_test_result", main_signature)
+    st.caption("此测试检查主生成服务。开始提取前会另外检查本次需要的辅助服务。")
