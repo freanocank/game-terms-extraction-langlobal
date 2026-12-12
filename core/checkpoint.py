@@ -3,6 +3,7 @@ from pathlib import Path
 
 from core.languages import DEFAULT_SOURCE_LANGUAGE, DEFAULT_TARGET_LANGUAGE, validate_language_pair
 from core.request_cache import write_json
+from core.source_table import snapshot_name
 
 
 def checkpoint_dir_name(
@@ -65,7 +66,7 @@ def save_inputs(checkpoint_dir: str, source_path: str, glossary_path: str) -> tu
     """
     d = Path(checkpoint_dir)
     d.mkdir(parents=True, exist_ok=True)
-    src_dst = d / "source.xlsx"
+    src_dst = d / snapshot_name(source_path)
     gl_dst = d / "glossary.xlsx"
     if src_dst.resolve() != Path(source_path).resolve():
         shutil.copy2(source_path, src_dst)

@@ -11,6 +11,7 @@ def extraction_manifest(source_path, glossary, profile, opts, base_url, model):
     root = Path(__file__).parent
     code = {name: fingerprint((root / name).read_text(encoding="utf-8")) for name in (
         "main.py", "prompt_base.py", "source_records.py", "voting.py", "ner.py", "llm_extractor.py",
+        "candidate_selection.py", "source_table.py",
     )}
     target_col, glossary_source, glossary_target = resolved_columns(opts)
     return {

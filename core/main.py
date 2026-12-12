@@ -92,6 +92,8 @@ from core.ner import ner_scan as _ner_scan, ner_system_prompt as _ner_system_pro
 from core.responses import PipelineIncompleteError, ResponseValidationError
 from core.request_cache import fingerprint, write_json
 from core.run_manifest import extraction_manifest, validate_resume
+from core.candidate_selection import select_candidates
+from core.source_table import read_source_table
 
 import logging
 logger = logging.getLogger("pipeline")
@@ -373,8 +375,10 @@ def extract_terms(texts: List[str], profile: dict, api_key: str, base_url: str, 
     chunks = ["\n\n".join(f"[{r.row_id}] {r.text}" for r in chunk) for chunk in record_chunks]
     model_chunks = [_model_chunk_text(chunk) for chunk in record_chunks]
     system = build_system_prompt(profile, source_language=source_language)
+    resource_groups = [[r.row_id, r.resource_group] for r in records if r.resource_group]
     identity = fingerprint({
         "version": 3, "chunks": chunks, "model_chunks": model_chunks, "keys": [(r.row_id, r.key) for r in records],
+        "resource_groups": resource_groups,
         "profile": profile, "system": system, "language_pair": [source_language, target_language],
         "bilingual": opts.bilingual, "glossary": sorted(glossary_keys or []),
         "base_url": base_url.rstrip("/"), "model": model, "max_tokens": max_tokens,
@@ -387,7 +391,7 @@ def extract_terms(texts: List[str], profile: dict, api_key: str, base_url: str, 
         raise ValueError("断点进度超出源文件范围，不能标为完成；旧断点已保留")
     if start_idx and (checkpoint.get("extraction_fingerprint") != identity or "votes" not in checkpoint):
         raise ValueError("提取断点与当前输入、规则或模型不兼容，请使用新的断点目录；旧断点未改动")
-    votes = checkpoint.get("votes", [])
+    votes = select_candidates(checkpoint.get("votes", []), records, profile, source_language)
     completed_responses = checkpoint.get("responses", [[], [], []])
     results = _count_llm_votes(votes, profile.get("term_categories"))
     bind_context(results, records)
@@ -419,6 +423,7 @@ def extract_terms(texts: List[str], profile: dict, api_key: str, base_url: str, 
                 "source_language": source_language, "target_language": target_language,
                 "bilingual": opts.bilingual,
                 "keys": [[r.row_id, r.key] for r in records],
+                **({"resource_groups": resource_groups} if resource_groups else {}),
                 "glossary_keys": sorted(glossary_keys or []),
             })
             save_raw_responses(completed_responses)
@@ -471,7 +476,10 @@ def extract_terms(texts: List[str], profile: dict, api_key: str, base_url: str, 
                 if isinstance(exc, PipelineIncompleteError):
                     raise
                 raise PipelineIncompleteError("来源校验", [str(exc)]) from exc
-            votes.extend(batch_votes)
+            votes.extend(select_candidates(
+                batch_votes, (r for chunk in record_chunks[i:end] for r in chunk),
+                profile, source_language,
+            ))
             for vote_id, responses in enumerate(raw_votes):
                 completed_responses[vote_id].extend({**response, "source_file": response.get("source_file") or files[index]}
                                                      for index, response in enumerate(responses))
@@ -702,9 +710,7 @@ def run_pipeline(source_path: str, glossary_path: str, profile_name: str = DEFAU
     elif not opts.no_translate:
         logger.info("No reference glossary supplied; skipping embedding-store sync")
 
-    with pd.ExcelFile(source_path) as workbook:
-        sheet = workbook.sheet_names[0]
-        df_src = pd.read_excel(workbook, sheet_name=sheet)
+    df_src, sheet = read_source_table(source_path)
     records = prepare_source_records(df_src, opts, source_filename, sheet)
     unique = unique_records(records)
     texts, text_keys = [r.text for r in unique], [r.key for r in unique]

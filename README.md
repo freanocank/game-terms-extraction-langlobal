@@ -10,7 +10,7 @@ English | [中文](README_ZH.md)
 
  Game terminology extraction pipeline that uses an LLM to extract terms for a configurable source/target language pair and produce deliverable bilingual glossaries. The legacy default remains Simplified Chinese → English.
 
-The 2026-09-07 snapshot pauses development with known extraction-quality, annotation-contract and task-management gaps. Read the [distribution notes](docs/RELEASE_NOTES_20260907.md) before use; candidate output is not an approved termbase.
+Use XLSX, UTF-8 CSV or TSV for source text and XLSX for an optional reference glossary. Review source and ID columns before extraction. Chinese profiles can [enable action filtering](README_ZH.md) before voting. Candidates require human review.
 
 ## Key Capabilities
 

@@ -43,6 +43,7 @@ from ui.ui_backend import (
 )
 
 from core.service_errors import safe_service_url
+from core.source_table import read_source_table, snapshot_name
 from ui.service_checks import (
     service_signature, current_test_result,
     required_services, check_run_services, inherited_service_changes,
@@ -1075,8 +1076,8 @@ elif page_id == "process":
         st.caption("单次任务处理一个目标语言，后续配置会自动随语言对调整。")
 
     src_file = st.file_uploader(
-        "源文本文件（必填，.xlsx）", type=["xlsx"], key="src_upload",
-        help=f"上传包含待提取{source_column_name}文本的 Excel 文件。首行应为列名。",
+        "源文本文件（必填，.xlsx、.csv、.tsv）", type=["xlsx", "csv", "tsv"], key="src_upload",
+        help=f"上传包含待提取{source_column_name}文本的 Excel 文件或 UTF-8 编码的 CSV、TSV 文件。首行应为列名。",
         on_change=lambda: st.session_state.pop("_col_detected", None),
     )
     glossary_expanded = bool(
@@ -1148,7 +1149,7 @@ elif page_id == "process":
         retry_manual_values = st.session_state.pop("_retry_manual_values", {})
         if eff_src:
             try:
-                df_src = pd.read_excel(BytesIO(eff_src))
+                df_src, _ = read_source_table(eff_src, filename=eff_src_name)
                 if df_src.shape[1] == 0:
                     raise ValueError("未找到任何列")
                 d_src = detect_source_column(
@@ -1223,7 +1224,7 @@ elif page_id == "process":
 
     col_info = st.session_state.get("_col_info", {})
     for detection_error in st.session_state.get("_col_errors", []):
-        st.error(f"{detection_error}。请确认文件为有效 .xlsx，且首行包含列名。")
+        st.error(f"{detection_error}。请检查文件格式、编码和首行列名。")
     mapping_cache_warning = st.session_state.pop("_mapping_cache_warning", None)
     if mapping_cache_warning:
         st.warning(mapping_cache_warning)
@@ -1283,7 +1284,7 @@ elif page_id == "process":
                 )
 
         if eff_src:
-            src_headers = col_info.get("src_headers") or [str(c) for c in pd.read_excel(BytesIO(eff_src)).columns]
+            src_headers = col_info.get("src_headers") or [str(c) for c in read_source_table(eff_src, filename=eff_src_name, nrows=0)[0].columns]
             src_options = _ensure_widget_choice(
                 "_src_col", range(len(src_headers)), min(src.get("text_col", 0), len(src_headers) - 1)
             )
@@ -1470,7 +1471,7 @@ elif page_id == "process":
                     or meta.get("target_language", "en") != cfg.target_language
                 ):
                     continue
-                sp = d / "source.xlsx"
+                sp = d / snapshot_name(eff_src_name)
                 gp = d / "glossary.xlsx"
                 if not sp.exists():
                     sp.write_bytes(eff_src)
@@ -1510,7 +1511,7 @@ elif page_id == "process":
             checkpoint_start = (checkpoint_page - 1) * checkpoint_page_size
             visible_checkpoints = all_ckpts[checkpoint_start:checkpoint_start + checkpoint_page_size]
             for c in visible_checkpoints:
-                src_path = ckpt_root / c["name"] / "source.xlsx"
+                src_path = ckpt_root / c["name"] / snapshot_name(c["src_filename"])
                 gl_path = ckpt_root / c["name"] / "glossary.xlsx"
                 has_files = src_path.exists() and gl_path.exists()
                 col_c1, col_c2, col_c3 = st.columns([3, 1, 1])
@@ -1549,7 +1550,7 @@ elif page_id == "process":
                         try:
                             resume_glossary = gl_path.read_bytes()
                             for label, columns, source_column, target_column in (
-                                ("源文本", pd.read_excel(src_path, nrows=0).columns,
+                                ("源文本", read_source_table(src_path, nrows=0)[0].columns,
                                  c.get("src_col", 0), c.get("src_en_col", 1) if cfg.bilingual else -1),
                                 ("参考术语表", pd.read_excel(BytesIO(resume_glossary), nrows=0).columns,
                                  c.get("gl_cn_col", 0), c.get("gl_en_col", 1)),
@@ -1665,7 +1666,7 @@ elif page_id == "process":
                         src_col,
                         key_col=selected_key_col,
                         en_col=selected_en_col,
-                        df=pd.read_excel(BytesIO(eff_src), nrows=3),
+                        df=read_source_table(eff_src, filename=eff_src_name, nrows=3)[0],
                         base_url=detect_service.api_base,
                         model=detect_service.model,
                         source_language=cfg.source_language,

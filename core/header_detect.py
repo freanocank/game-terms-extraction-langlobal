@@ -412,6 +412,21 @@ def detect_source_column(
     file_type = _detection_scope("source", source_language, target_language)
     resolved_key, resolved_base, resolved_model = _resolve_detection_settings(api_key, base_url, model)
     rule = _rule_source_mapping(df, source_language, target_language) if file_type != "source" else None
+    # A Unity localization export can repeat the Chinese source in Key.
+    # Do not treat an entirely empty locale as aligned bilingual evidence.
+    headers = {str(h).strip().casefold(): i for i, h in enumerate(df.columns)}
+    zh = "chinese (simplified)(zh-cn)"
+    if source_language == "zh-Hans" and {"key", "id", "shared comments", zh} <= headers.keys():
+        source = headers[zh]
+        if (df.iloc[:, source].equals(df.iloc[:, headers["key"]])
+                or not df.iloc[:, source].fillna("").astype(str).str.strip().ne("").any()):
+            source = headers["key"]
+        target = headers.get("english(en)") if target_language == "en" else _language_column(
+            list(df.columns), target_language, {source, headers["id"], headers["key"], headers["shared comments"]},
+        )
+        if target is not None and not df.iloc[:, target].fillna("").astype(str).str.strip().ne("").any():
+            target = None
+        rule = {"text_col": source, "key_col": headers["id"], "en_col": target}
     preferred = _preferred_mapping(df, file_type, resolved_base, resolved_model, _source_mapping, rule)
     if preferred:
         return preferred

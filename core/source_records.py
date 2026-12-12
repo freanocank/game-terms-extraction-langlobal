@@ -59,10 +59,12 @@ class SourceRecord:
     raw_target: str = ""
     file: str = ""
     sheet: str = ""
+    resource_group: str = ""
 
     def occurrence(self, term: str) -> dict:
         return {
             "row_id": self.row_id, "key": self.key, "file": self.file, "sheet": self.sheet,
+            **({"resource_group": self.resource_group} if self.resource_group else {}),
             "source": self.raw_source or self.source, "target": self.raw_target or self.target,
             "source_clean": self.source,
             "source_span": text_span(term, self.source),
@@ -95,6 +97,7 @@ def prepare_source_records(df, opts, source_file="", sheet="") -> list[SourceRec
             return ""
         return str(int(value)) if key and isinstance(value, float) and value.is_integer() else str(value)
 
+    group_col = next((i for i, label in enumerate(df.columns) if str(label).strip().casefold() == "shared comments"), None)
     records = []
     for pos, row in enumerate(df.itertuples(index=False, name=None), 2):
         raw_source = cell(row[opts.src_col])
@@ -106,6 +109,7 @@ def prepare_source_records(df, opts, source_file="", sheet="") -> list[SourceRec
         records.append(SourceRecord(
             f"row-{pos}", cell(row[opts.key_col], key=True) if opts.key_col is not None else "",
             source, target, text, raw_source, raw_target, source_file, sheet,
+            resource_group=cell(row[group_col]) if group_col is not None else "",
         ))
     return records
 

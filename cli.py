@@ -6,6 +6,7 @@ from pathlib import Path
 from core.main import PipelineInterruptedError, empty_glossary_bytes, run_pipeline, PipelineOpts, save_outputs
 from core.checkpoint import checkpoint_dir_name, clear as clear_checkpoint
 from core.responses import PipelineIncompleteError
+from core.source_table import SOURCE_SUFFIXES
 from core.languages import (
     DEFAULT_SOURCE_LANGUAGE,
     DEFAULT_TARGET_LANGUAGE,
@@ -48,7 +49,7 @@ def _column_index(value: str) -> int:
 
 def build_parser(source_required: bool = True) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="游戏术语提取 CLI")
-    parser.add_argument("--source", required=source_required, help="源文件 xlsx")
+    parser.add_argument("--source", required=source_required, help="源文件 XLSX 或 UTF-8 CSV、TSV")
     parser.add_argument("--glossary", default="", help="已有双语术语表 xlsx（可选；不传则直接提取并翻译）")
     parser.add_argument("--source-language", "--source-lang", default=DEFAULT_SOURCE_LANGUAGE,
                         help=f"源语言 BCP 47 风格代码 (default: {DEFAULT_SOURCE_LANGUAGE})")
@@ -138,8 +139,8 @@ def run_with_args(args, parser):
     source_path = Path(args.source)
     if not source_path.is_file():
         parser.error(f"源文件不存在：{source_path}")
-    if source_path.suffix.lower() != ".xlsx":
-        parser.error("源文件必须为 .xlsx")
+    if source_path.suffix.lower() not in SOURCE_SUFFIXES:
+        parser.error("源文件必须为 .xlsx、.csv 或 .tsv")
     if args.glossary:
         glossary_path = Path(args.glossary)
         if not glossary_path.is_file():

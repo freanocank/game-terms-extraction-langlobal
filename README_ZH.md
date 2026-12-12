@@ -8,7 +8,7 @@
 
 从游戏文本中自动提取术语并生成指定目标语言译文，输出双语术语表 xlsx。默认语言对仍为简体中文→英语。
 
-2026-09-07 阶段性快照：开发暂时停止，已知的提取质量、标注衔接和任务管理缺口尚未修复。使用分发包前请阅读[分发说明](docs/RELEASE_NOTES_20260907.md)，不要将候选结果视为审定术语表。
+源文件支持 XLSX 和 UTF-8 编码的 CSV、TSV，已有术语表使用 XLSX。请先确认源文本列和文本 ID 列。目标语言整列为空时，选择单语提取。结果需经人工审核。
 
 ## 多语言对
 
@@ -35,6 +35,7 @@ streamlit run ui/app.py
 CLI 入口（术语表可选）：
 ```bash
 python cli.py --source 原文.xlsx
+python cli.py --source Localization.csv --src-col 0 --key-col 1 --no-translate
 python cli.py --source 原文.xlsx --glossary 已有术语表.xlsx
 
 # 英语→德语：列索引从 0 开始
@@ -123,6 +124,17 @@ CLI 绑定源文件 Key 列用 `--key-col <列索引>`；UI 上传后自动识�
 ## Profile 配置
 
 每个游戏项目对应一个 `profiles/*.yaml`，控制提取规则、术语分类、翻译策略。
+
+简中项目可在 Profile 中启用以下规则。程序在核对原文后、统计投票前排除清单中的独立动作词。只在指定类别中识别三个字以内的单个动词，保留有卡牌资源或明确技能标记支持的标题。状态类别不受短动词识别影响。原文只有“暴击概率”时，程序不会将其改写为“暴击率”。
+
+```yaml
+extraction_notes:
+  - 以名词、名词短语和形容词为主。普通动词尽量不提。暴击和暴击率并存时只取暴击率。
+candidate_selection:
+  prefer_nouns_and_adjectives: true
+  standalone_action_terms: [暴击, 反击, 闪避]
+  verb_filter_categories: [卡牌与技能, 战斗与探索机制]
+```
 
 - 在 UI「设置 → 项目规则与性能」中上传 YAML 文件
 - 或直接放入 `profiles/` 目录后重启
