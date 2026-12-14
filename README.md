@@ -6,44 +6,31 @@
 
 English | [中文](README_ZH.md)
 
-## Overview
+Build a bilingual glossary from a game script. Start with an XLSX file or a UTF-8 CSV or TSV. An existing XLSX glossary is optional. The default language pair is Simplified Chinese to English.
 
- Game terminology extraction pipeline that uses an LLM to extract terms for a configurable source/target language pair and produce deliverable bilingual glossaries. The legacy default remains Simplified Chinese → English.
+## First extraction
 
-Use XLSX, UTF-8 CSV or TSV for source text and XLSX for an optional reference glossary. Review source and ID columns before extraction. Chinese profiles can [enable action filtering](README_ZH.md) before voting. Candidates require human review.
+1. On Windows, run `setup.bat` once, then `run.bat`. For a manual install, use the commands below.
+2. In Settings, configure an approved provider and model. Select one target language per run.
+3. Upload the text and check the source, ID and optional target columns. The tool pairs translations by row position, so keep the two columns aligned.
+4. Review `候选术语_模板.xlsx` before delivery. It has eight columns and keeps the source key. Use `results.xlsx` to investigate a candidate.
 
-## Key Capabilities
+[PM guide in Chinese](docs/PM使用指南_游戏术语提取与标注.html) · [Service settings](#api-service-configuration) · [Retry and evaluation](#retry-and-evaluation)
 
-- Identifies term candidates from game text.
-- Generates target-language renderings and glossary fields.
-- Supports one target language per run; the UI includes common localization languages and the CLI accepts normalized BCP 47-style language codes.
-- Reuses aligned target text when a workbook already contains source and target columns.
-- Outputs deliverable xlsx files.
+## Where translations come from
 
-The UI automatically detects the source, Key, and optional aligned target columns. A detected target column enables row-aligned bilingual handling; otherwise the file is treated as monolingual. Users only open “View or change automatic configuration” when detection needs correction or the project forbids AI translation. Translation follows one order: exact glossary → verifiable term rendering from the aligned target cell → AI generation. Extraction always reads terms from the source-language column only, and rows are paired by Excel row number rather than Key/ID. A target cell contains a full-sentence translation, so it may not provide a verifiable rendering for every extracted term. “Existing translations only” keeps glossary and aligned matches but leaves unresolved items blank.
+Terms are extracted from the source column. An exact glossary match takes priority, followed by a translation the tool can identify in the same row. A translated sentence may omit a term. Choose **Existing translations only** to leave those gaps blank. Otherwise the model can generate missing translations.
 
-## Usage
-
- Prepare source text according to the README input format and run the extraction scripts.
-
- PM setup, extraction, annotation, agent prompts, acceptance, and recovery: [PM Usage Guide (Chinese)](docs/PM使用指南_游戏术语提取与标注.html).
-
-## Notes
-
- Terminology output should be reviewed by localization staff before delivery.
-
-Failed extraction requests and missing translations no longer count as completed work. Checkpoints and successful responses are retained for retry. Resume validates source data, column mappings, language pair, profile content, model, and extraction rules; unverifiable legacy checkpoints are preserved but require a new run directory. Duplicate entries and overlapping chunks count at most once per voting round for the same source row. The native 8-column annotation export is unchanged.
-
-Offline checks: `python scripts/run_offline_tests.py`. Score existing results without credentials using `python scripts/eval.py --results output/run/results.xlsx --manual reviewed_gold.xlsx`. Use `--replay output/run/raw_data/extraction --source source.xlsx` with the original column mappings to replay complete responses from this version; this does not rerun NER or translation. Only `--live --source source.xlsx` invokes the native API pipeline. A complete reviewed gold set is required for meaningful precision and recall. See the [repair and validation notes](docs/reliability_fix_20260907.md).
-
-## Command and Configuration Reference
-
-The following code blocks keep commands, paths, filenames, and configuration keys literal; explanatory comments are translated for the English README.
+## Manual setup and CLI
 
 ```bash
 pip install -r requirements.txt
-streamlit run ui/app.py
+python -m streamlit run ui/app.py
+```
 
+For the CLI, configure the provider in the environment first. Run one example at a time.
+
+```bash
 # CLI: the existing glossary is optional
 python cli.py --source source.xlsx
 python cli.py --source source.xlsx --glossary glossary.xlsx
@@ -82,6 +69,8 @@ API keys stay in process memory only. They are never written to `.ui_config.json
 
 The CLI also accepts matching `--ner-*` and `--embedding-*` options. Header detection is used only by the web upload flow.
 
+## Pipeline and files
+
 ```
 source.xlsx + optional existing glossary.xlsx
   ├─ column auto-detection (source / Key / aligned target / language-pair glossary columns)
@@ -117,3 +106,9 @@ source.xlsx + optional existing glossary.xlsx
 ├── setup.bat               # automatic Python environment setup
 └── requirements.txt
 ```
+
+## Retry and evaluation
+
+Failed extraction requests and missing translations no longer count as completed work. Checkpoints and successful responses are retained for retry. Resume validates source data, column mappings, language pair, profile content, model, and extraction rules; unverifiable legacy checkpoints are preserved but require a new run directory. Duplicate entries and overlapping chunks count at most once per voting round for the same source row. The native 8-column annotation export is unchanged.
+
+Offline checks: `python scripts/run_offline_tests.py`. Score existing results without credentials using `python scripts/eval.py --results output/run/results.xlsx --manual reviewed_gold.xlsx`. Use `--replay output/run/raw_data/extraction --source source.xlsx` with the original column mappings to replay complete responses from this version; this does not rerun NER or translation. Only `--live --source source.xlsx` invokes the native API pipeline. A complete reviewed gold set is required for meaningful precision and recall. See the [repair and validation notes](docs/reliability_fix_20260907.md).

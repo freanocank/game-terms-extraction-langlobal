@@ -6,25 +6,18 @@
 
 [English](README.md) | 中文
 
-从游戏文本中自动提取术语并生成指定目标语言译文，输出双语术语表 xlsx。默认语言对仍为简体中文→英语。
+从游戏文本里提取术语，整理成供人工审校的双语术语表。源文件可以是 XLSX 或 UTF-8 编码的 CSV、TSV，也可以另附一份 XLSX 参考术语表。默认从简体中文译成英语。
 
-源文件支持 XLSX 和 UTF-8 编码的 CSV、TSV，已有术语表使用 XLSX。请先确认源文本列和文本 ID 列。目标语言整列为空时，选择单语提取。结果需经人工审核。
+## 第一次提取
 
-## 多语言对
+1. Windows 首次使用先双击 `setup.bat`，完成后双击 `run.bat`。手动启动见下方命令。
+2. 在「设置」里配置项目允许使用的模型服务，选好源语言和一个目标语言。
+3. 上传文本，检查源文本列、ID 列和同行译文列。目标列整列为空时，选单语提取。若只允许沿用已有译文，在「查看或修改自动配置」中勾选「只沿用现有译文」。
+4. 打开 `候选术语_模板.xlsx` 做人工审校。八列模板里保留了原文的 Key，排查问题时可以对照 `results.xlsx`。
 
-- 单次任务处理一个目标语言。
-- 网页内置常见本地化语言；CLI 接受规范化的 BCP 47 风格语言代码。
-- 网页会自动识别源文本、Key 与可选同行目标列：识别到同行目标列就按双语处理，否则按单语处理；只有识别有误时才需展开“查看或修改自动配置”。
-- `EN-v2 / DE-MT / FR-MT / ID` 等表头可按所选语言对自动映射。
-- 新语言对的代码兼容不等于语言质量认证，交付前仍需对应语言 LQA。
+[PM 图文指南](docs/PM使用指南_游戏术语提取与标注.html) · [API 服务配置](#api-服务配置) · [断点续跑](#断点续跑)
 
-默认处理顺序统一为“术语表精确译文 → 同行目标列中可可靠对应的译文 → AI 生成”。同行双语仍只从源语言列提取术语，两列按 Excel 行号对应，不按 Key / ID 关联。目标单元格是整行译文，不一定能直接定位每个术语的对应片段，因此系统只沿用能在目标单元格中核对的术语译文，其余由 AI 生成。若项目禁止 AI 翻译，可在“查看或修改自动配置”中开启“只沿用现有译文”，无法可靠对应的项目将留空。
-
-非默认源语言不会继承 Profile 中的中文姓名、称谓等专项规则。需要项目级调优时，可按规范代码配置 `core_principle_by_source_language`、`extract_examples_by_source_language`、`extraction_notes_by_source_language`、`fewshot_examples_by_language_pair` 和 `translation_rules_by_language_pair`，键示例为 `en`、`en->de`。
-
-## 快速启动
-
-**Windows 首次使用：先双击 `setup.bat`，完成后双击 `run.bat`**
+## 手动安装与命令行
 
 手动启动：
 ```bash
@@ -46,6 +39,18 @@ python cli.py --source 原文.xlsx --source-lang en --target-lang de \
 python cli.py --source 原文.xlsx --source-lang en --target-lang fr \
   --src-col 2 --aligned-target --src-target-col 4 --key-col 0
 ```
+
+## 多语言对
+
+- 单次任务处理一个目标语言。
+- 网页内置常见本地化语言；CLI 接受规范化的 BCP 47 风格语言代码。
+- 网页会自动识别源文本、Key 与可选同行目标列：识别到同行目标列就按双语处理，否则按单语处理；只有识别有误时才需展开“查看或修改自动配置”。
+- `EN-v2 / DE-MT / FR-MT / ID` 等表头可按所选语言对自动映射。
+- 新语言对的代码兼容不等于语言质量认证，交付前仍需对应语言 LQA。
+
+默认处理顺序统一为“术语表精确译文 → 同行目标列中可可靠对应的译文 → AI 生成”。同行双语仍只从源语言列提取术语，两列按 Excel 行号对应，不按 Key / ID 关联。目标单元格是整行译文，不一定能直接定位每个术语的对应片段，因此系统只沿用能在目标单元格中核对的术语译文，其余由 AI 生成。若项目禁止 AI 翻译，可在“查看或修改自动配置”中开启“只沿用现有译文”，无法可靠对应的项目将留空。
+
+非默认源语言不会继承 Profile 中的中文姓名、称谓等专项规则。需要项目级调优时，可按规范代码配置 `core_principle_by_source_language`、`extract_examples_by_source_language`、`extraction_notes_by_source_language`、`fewshot_examples_by_language_pair` 和 `translation_rules_by_language_pair`，键示例为 `en`、`en->de`。
 
 ## API 服务配置
 
