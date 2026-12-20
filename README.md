@@ -112,3 +112,18 @@ source.xlsx + optional existing glossary.xlsx
 Failed extraction requests and missing translations no longer count as completed work. Checkpoints and successful responses are retained for retry. Resume validates source data, column mappings, language pair, profile content, model, and extraction rules; unverifiable legacy checkpoints are preserved but require a new run directory. Duplicate entries and overlapping chunks count at most once per voting round for the same source row. The native 8-column annotation export is unchanged.
 
 Offline checks: `python scripts/run_offline_tests.py`. Score existing results without credentials using `python scripts/eval.py --results output/run/results.xlsx --manual reviewed_gold.xlsx`. Use `--replay output/run/raw_data/extraction --source source.xlsx` with the original column mappings to replay complete responses from this version; this does not rerun NER or translation. Only `--live --source source.xlsx` invokes the native API pipeline. A complete reviewed gold set is required for meaningful precision and recall. See the [repair and validation notes](docs/reliability_fix_20260907.md).
+
+## Compare two runs
+
+Save the JSON below as `input/run.json` and replace `demo` with an existing profile name from `profiles/`. Paths are relative to the JSON file. Omit `glossary` if you have no reference workbook. Set credentials and service URLs through the CLI environment. Removing `--dry-run` starts an extraction with a fresh checkpoint and may incur API charges.
+
+The offline HTML includes terms, translated text, notes and source excerpts. Keep it private when working with restricted data. Workbooks are attached only with `--embed-files`, which embeds both result files and any explicitly supplied source, glossary and templates.
+
+```json
+{"source":"sample.xlsx","glossary":"terms.xlsx","profile":"demo","src_col":1,"key_col":0,"source_language":"zh-Hans","target_language":"en"}
+```
+
+```bash
+python scripts/rerun_real_project.py --config input/run.json --dry-run
+python scripts/build_run_diff_dashboard.py --old-results output/before/results.xlsx --new-results output/after/results.xlsx --out output/comparison.html
+```

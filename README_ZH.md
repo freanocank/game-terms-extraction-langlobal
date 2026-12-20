@@ -171,6 +171,21 @@ python scripts/eval.py --live --source 原文.xlsx --src-col 1 --key-col 0 \
 
 `--manual-term-col` 指定人工标准的术语列，`--manual-target-col` 可另外评估标准译文一致率。离线结果评分、响应重放和在线评估分别标记，不能用模拟用例成绩代替真实提取质量。重放不重跑 NER 或 AI 补译，也不能用来证明修改 Prompt 后的效果。详细修复与验证范围见 [可靠性修复说明](docs/reliability_fix_20260907.md)。
 
+## 重跑与离线对比
+
+将下面的 JSON 保存到 `input/run.json`，把 `demo` 换成 `profiles/` 下实际使用的配置名。文件路径相对于 JSON 所在目录。没有参考术语表时可删去 `glossary`。密钥和服务地址沿用 CLI 环境变量。去掉 `--dry-run` 后会用全新断点目录执行提取，可能产生 API 费用。
+
+离线看板包含术语、译文、备注和原文片段，请按项目授权范围保管。默认不附工作簿。显式加上 `--embed-files` 会嵌入两份结果和命令行指定的原表、术语表及模板。
+
+```json
+{"source":"sample.xlsx","glossary":"terms.xlsx","profile":"demo","src_col":1,"key_col":0,"source_language":"zh-Hans","target_language":"en"}
+```
+
+```bash
+python scripts/rerun_real_project.py --config input/run.json --dry-run
+python scripts/build_run_diff_dashboard.py --old-results output/before/results.xlsx --new-results output/after/results.xlsx --out output/comparison.html
+```
+
 ## License
 
 [MITNC-1.0](LICENSE)
