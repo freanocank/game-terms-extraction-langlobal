@@ -1,6 +1,6 @@
 # 游戏术语提取工具
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.x-blue.svg)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-app-ff4b4b.svg)](https://streamlit.io/)
 
@@ -173,4 +173,4 @@ python scripts/eval.py --live --source 原文.xlsx --src-col 1 --key-col 0 \
 
 ## License
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)
