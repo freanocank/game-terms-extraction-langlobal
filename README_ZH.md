@@ -1,6 +1,6 @@
 # 游戏术语提取工具
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.x-blue.svg)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-app-ff4b4b.svg)](https://streamlit.io/)
 
@@ -105,4 +105,4 @@ CLI 绑定源文件 Key 列用 `--key-col <列索引>`；UI 上传后自动识�
 
 ## License
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)
